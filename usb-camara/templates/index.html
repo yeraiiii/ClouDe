@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Panel de la camara USB</title>
+<style>
+  :root { --bg:#11141a; --pan:#1b2029; --acc:#4da3ff; --txt:#e6e9ef; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,sans-serif; background:var(--bg); color:var(--txt); }
+  header { padding:14px 20px; background:var(--pan); display:flex; align-items:center; gap:12px; }
+  header h1 { font-size:18px; margin:0; }
+  header .dev { font-size:12px; opacity:.6; }
+  main { display:flex; flex-wrap:wrap; gap:18px; padding:18px; }
+  .video-box { flex:1 1 520px; }
+  .video-box img { width:100%; border-radius:10px; background:#000; display:block; }
+  .panel { flex:1 1 320px; background:var(--pan); border-radius:10px; padding:16px; }
+  .panel h2 { font-size:14px; text-transform:uppercase; letter-spacing:.05em; opacity:.7; margin:0 0 12px; }
+  .ctrl { margin-bottom:14px; }
+  .ctrl label { display:flex; justify-content:space-between; font-size:13px; margin-bottom:4px; }
+  .ctrl input[type=range] { width:100%; }
+  button { background:var(--acc); color:#06121f; border:0; border-radius:7px; padding:9px 14px;
+           font-weight:600; cursor:pointer; font-size:14px; }
+  button.sec { background:#2a3340; color:var(--txt); }
+  .row { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px; }
+  select { background:#2a3340; color:var(--txt); border:0; border-radius:6px; padding:8px; }
+  #msg { font-size:12px; min-height:16px; opacity:.8; margin-top:8px; }
+  .aviso { background:#3a2a12; border-left:3px solid #d98a2b; padding:8px 12px; border-radius:6px;
+           font-size:12px; margin-bottom:12px; }
+  a { color:var(--acc); }
+</style>
+</head>
+<body>
+<header>
+  <h1>📷 Panel de la camara USB</h1>
+  <span class="dev">{{ device }}</span>
+</header>
+<main>
+  <div class="video-box">
+    <img src="/video" alt="video en directo">
+    <div class="row" style="margin-top:12px">
+      <button onclick="foto()">📸 Capturar foto</button>
+      <button class="sec" id="btnAudio" onclick="toggleAudio()">🎙️ Grabar audio</button>
+      <select id="res" onchange="cambiarRes()">
+        <option value="">Resolucion…</option>
+        <option value="640x480">640 × 480</option>
+        <option value="1280x720">1280 × 720 (HD)</option>
+        <option value="1920x1080">1920 × 1080 (FullHD)</option>
+      </select>
+    </div>
+    <div id="msg"></div>
+  </div>
+
+  <div class="panel">
+    <h2>Controles del dispositivo</h2>
+    <div id="sinV4l2" class="aviso" style="display:none">
+      No se detectan controles V4L2. Instala <code>v4l-utils</code>
+      (<code>sudo apt install v4l-utils</code>) para ajustar foco, brillo, zoom, etc.
+    </div>
+    <div id="controles"></div>
+  </div>
+</main>
+
+<script>
+const msg = t => { document.getElementById('msg').textContent = t;
+                   setTimeout(()=>{ if(document.getElementById('msg').textContent===t) document.getElementById('msg').textContent=''; }, 4000); };
+
+async function cargarControles() {
+  const r = await fetch('/api/controles'); const d = await r.json();
+  document.getElementById('sinV4l2').style.display = d.v4l2 ? 'none' : 'block';
+  const cont = document.getElementById('controles'); cont.innerHTML = '';
+  d.controles.forEach(c => {
+    if (!('min' in c) || !('max' in c)) return;       // solo controles con rango
+    const div = document.createElement('div'); div.className = 'ctrl';
+    const val = ('value' in c) ? c.value : (c.default ?? c.min);
+    div.innerHTML = `<label><span>${c.nombre}</span><span id="v_${c.nombre}">${val}</span></label>
+      <input type="range" min="${c.min}" max="${c.max}" step="${c.step||1}" value="${val}"
+             ${c.inactivo?'disabled':''}
+             oninput="document.getElementById('v_${c.nombre}').textContent=this.value"
+             onchange="setCtrl('${c.nombre}', this.value)">`;
+    cont.appendChild(div);
+  });
+  if (!cont.children.length && d.v4l2) cont.innerHTML = '<p style="font-size:13px;opacity:.6">El dispositivo no expone controles ajustables.</p>';
+}
+
+async function setCtrl(nombre, valor) {
+  const r = await fetch('/api/control', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({nombre, valor})});
+  const d = await r.json(); msg(d.ok ? `${nombre} = ${valor}` : `Error: ${d.msg}`);
+}
+
+async function cambiarRes() {
+  const v = document.getElementById('res').value; if (!v) return;
+  const [w,h] = v.split('x');
+  await fetch('/api/resolucion', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({w,h})});
+  msg('Resolucion cambiada a ' + v);
+}
+
+async function foto() {
+  const r = await fetch('/api/foto', {method:'POST'}); const d = await r.json();
+  msg(d.ok ? `Foto guardada: ` : 'Error: ' + d.msg);
+  if (d.ok) { const m=document.getElementById('msg');
+    m.innerHTML = `Foto guardada: <a href="/capturas/${d.archivo}">${d.archivo}</a>`; }
+}
+
+let grabando = false;
+async function toggleAudio() {
+  const url = grabando ? '/api/audio/stop' : '/api/audio/start';
+  const r = await fetch(url, {method:'POST'}); const d = await r.json();
+  if (!d.ok) { msg('Error: ' + d.msg); return; }
+  grabando = !grabando;
+  const b = document.getElementById('btnAudio');
+  b.textContent = grabando ? '⏹️ Detener audio' : '🎙️ Grabar audio';
+  b.style.background = grabando ? '#d94d4d' : '';
+  if (!grabando) { const m=document.getElementById('msg');
+    m.innerHTML = `Audio guardado: <a href="/capturas/${d.archivo}">${d.archivo}</a>`; }
+  else msg('Grabando audio…');
+}
+
+cargarControles();
+</script>
+</body>
+</html>
